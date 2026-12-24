@@ -1,8 +1,8 @@
 # Exact Set Cover Benchmark (Python)
 
 [![make.fun](https://make.fun/badge/u-luna-dev-exact-set-cover-benchmark-python-1efc1918.svg)](https://make.fun/bounty/u-luna-dev-exact-set-cover-benchmark-python-1efc1918)
-[![rank](https://make.fun/badge/u-luna-dev-exact-set-cover-benchmark-python-1efc1918/yappp4/exact-set-cover-20261224-yapp/rank.svg)](https://make.fun/bounty/u-luna-dev-exact-set-cover-benchmark-python-1efc1918)
-[![reward](https://make.fun/badge/u-luna-dev-exact-set-cover-benchmark-python-1efc1918/yappp4/exact-set-cover-20261224-yapp/reward.svg)](https://make.fun/bounty/u-luna-dev-exact-set-cover-benchmark-python-1efc1918)
+[![rank](https://make.fun/badge/u-luna-dev-exact-set-cover-benchmark-python-1efc1918/itaro91100/exact-set-cover-20261224-yapp/rank.svg)](https://make.fun/bounty/u-luna-dev-exact-set-cover-benchmark-python-1efc1918)
+[![reward](https://make.fun/badge/u-luna-dev-exact-set-cover-benchmark-python-1efc1918/itaro91100/exact-set-cover-20261224-yapp/reward.svg)](https://make.fun/bounty/u-luna-dev-exact-set-cover-benchmark-python-1efc1918)
 
 Entry for the make.fun bounty "Exact Set Cover Benchmark (Python)":
 find the exact minimum number of subsets covering the universe for
