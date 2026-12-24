@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 import math
 import os
-import random
 
 
 def solve_one(U, masks_in):
@@ -22,11 +21,17 @@ def solve_one(U, masks_in):
     uniq.sort(key=int.bit_count, reverse=True)
     masks = []
     for m in uniq:
-        if not any(m & ~k == 0 for k in masks):
+        dominated = False
+        for k in masks:
+            if m & ~k == 0:
+                dominated = True
+                break
+        if not dominated:
             masks.append(m)
+    M = len(masks)
 
-    elem = [[] for _ in range(U)]
-    elems_of = []
+    elem = [[] for _ in range(U)]          # element -> subset indices
+    elems_of = []                          # subset index -> elements
     for idx, m in enumerate(masks):
         es = []
         x = m
@@ -37,39 +42,14 @@ def solve_one(U, masks_in):
             elem[e].append(idx)
             es.append(e)
         elems_of.append(es)
-    elem_masks = [[masks[idx] for idx in elem[e]] for e in range(U)]
-    co = [0] * U
+    elem_masks = [[masks[i] for i in elem[e]] for e in range(U)]
+    co = [0] * U                           # union of subsets holding e
     for e in range(U):
         c = 0
         for m in elem_masks[e]:
             c |= m
         co[e] = c
     order = sorted(range(U), key=lambda e: len(elem[e]))
-    order_bits = [(1 << e, e) for e in order]
-
-    # Dual-feasible weights: w[e] starts at 1/(largest subset holding e),
-    # so every subset's weights sum to at most 1; then each weight is
-    # raised in degree order until some subset holding it is tight.
-    # Sum of w over uncovered elements bounds any cover from below.
-    w = [1.0 / max(masks[idx].bit_count() for idx in elem[e])
-         for e in range(U)]
-    sums = [sum(w[e] for e in es) for es in elems_of]
-    for e in order:
-        d = min(1.0 - sums[idx] for idx in elem[e])
-        if d > 1e-12:
-            w[e] += d
-            for idx in elem[e]:
-                sums[idx] += d
-    # Byte-chunk tables for fast weight sums over an uncovered mask.
-    tables = []
-    for base in range(0, 40, 8):
-        tab = [0.0] * 256
-        for v in range(1, 256):
-            b = v & -v
-            bit = b.bit_length() - 1
-            tab[v] = tab[v ^ b] + (w[base + bit] if base + bit < U else 0.0)
-        tables.append(tab)
-    t0, t1, t2, t3, t4 = tables
 
     # Essential subsets: an element held by exactly one subset.
     uncovered = full
@@ -89,80 +69,129 @@ def solve_one(U, masks_in):
                 break
     if not uncovered:
         return taken
+    order_bits = [(1 << e, e) for e in order if uncovered >> e & 1]
 
-    # Upper bound: greedy, plus deterministic randomised greedy restarts
-    # picking among subsets within one element of the best gain.
-    rng = random.Random(999 + U)
+    # Upper bound: greedy covers (plain, then two deterministic
+    # randomised restarts among near-best gains).
     best = 999
-    for trial in range(12):
+    seed = 999 + U
+    for trial in range(3):
         rest = uncovered
         cnt = 0
         while rest:
             if trial == 0:
-                bm = max(masks, key=lambda m: (m & rest).bit_count())
+                bm = 0
+                bg = -1
+                for m in masks:
+                    g = (m & rest).bit_count()
+                    if g > bg:
+                        bg = g
+                        bm = m
             else:
                 gains = [(m & rest).bit_count() for m in masks]
                 mx = max(gains)
-                cand = [masks[i] for i, g in enumerate(gains) if g >= mx - 1]
-                bm = cand[rng.randrange(len(cand))]
+                cand = [masks[i] for i, g in enumerate(gains)
+                        if g >= mx - 1]
+                seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+                bm = cand[seed % len(cand)]
             rest &= ~bm
             cnt += 1
         if cnt < best:
             best = cnt
-    root_w = (t0[uncovered & 255] + t1[(uncovered >> 8) & 255]
-              + t2[(uncovered >> 16) & 255] + t3[(uncovered >> 24) & 255]
-              + t4[(uncovered >> 32) & 255])
-    if math.ceil(root_w - 1e-9) >= best:
+
+    # Dual-feasible element weights: w[e] starts at 1/(largest subset
+    # holding e), so every subset's weights sum to at most 1; then a
+    # coordinate-ascent pass raises each weight (smallest degree
+    # first) until some subset holding it is tight.  The weight sum
+    # over uncovered elements bounds any cover from below.  Inside
+    # the search the same ascent is re-run at every node, warm-started
+    # from the parent node's weights: covering elements frees slack
+    # in the subsets that held them, and the ascent turns that slack
+    # into a much stronger bound for the subproblem.
+    w0 = [1.0 / max(masks[i].bit_count() for i in elem[e])
+          for e in range(U)]
+    sums0 = [0.0] * M
+    tot0 = 0.0
+    x = uncovered
+    while x:
+        b = x & -x
+        e = b.bit_length() - 1
+        x ^= b
+        tot0 += w0[e]
+        for i in elem[e]:
+            sums0[i] += w0[e]
+
+    def ascend(unc, w, sums, total, k):
+        for bit, e in order_bits:
+            if unc & bit:
+                d = 1.0
+                for i in elem[e]:
+                    s = 1.0 - sums[i]
+                    if s < d:
+                        d = s
+                if d > 1e-12:
+                    w[e] += d
+                    total += d
+                    for i in elem[e]:
+                        sums[i] += d
+                    if total > k + 1e-7:
+                        return total
+        return total
+
+    tot0 = ascend(uncovered, w0, sums0, tot0, 999)
+    lb = math.ceil(tot0 - 1e-7)
+    if lb >= best:
         return taken + best
 
-    # Branch and bound: branch on the uncovered element of smallest
+    # Decision search: can the uncovered elements be covered by at
+    # most k subsets?  Branch on the uncovered element of smallest
     # degree, trying each maximal subset holding it; prune by the
-    # dual-weight bound and, when that is close, a packing bound
-    # (uncovered elements pairwise sharing no subset).
-    visited = {}
-    stack = [(uncovered, 0)]
-    while stack:
-        unc, depth = stack.pop()
+    # ascended dual bound and a packing bound (uncovered elements
+    # pairwise sharing no subset each need a distinct subset), and
+    # memoise failed uncovered sets.
+    failed = {}
+
+    def dfs(unc, k, w, sums, total):
         if not unc:
-            if depth < best:
-                best = depth
-            continue
-        limit = best - depth - 1
-        if limit < 0:
-            continue
-        prev = visited.get(unc)
-        if prev is not None and prev <= depth:
-            continue
-        visited[unc] = depth
-        tot = (t0[unc & 255] + t1[(unc >> 8) & 255]
-               + t2[(unc >> 16) & 255] + t3[(unc >> 24) & 255]
-               + t4[(unc >> 32) & 255])
-        if tot > limit + 1e-9:
-            continue
-        if tot > limit - 1:
-            cnt = 0
+            return True
+        if k == 0:
+            return False
+        f = failed.get(unc)
+        if f is not None and f >= k:
+            return False
+        if total > k + 1e-7:
+            failed[unc] = k if f is None or k > f else f
+            return False
+        total = ascend(unc, w, sums, total, k)
+        if total > k + 1e-7:
+            failed[unc] = k if f is None or k > f else f
+            return False
+        if total > k - 1:
             x = unc
-            bad = False
+            cnt = 0
             for bit, e in order_bits:
                 if x & bit:
                     cnt += 1
-                    if cnt > limit:
-                        bad = True
-                        break
+                    if cnt > k:
+                        failed[unc] = k if f is None or k > f else f
+                        return False
                     x &= ~co[e]
                     if not x:
                         break
-            if bad:
-                continue
         be = -1
         for bit, e in order_bits:
             if unc & bit:
                 be = e
                 break
-        if limit == 0:
-            if any(unc & ~m == 0 for m in elem_masks[be]):
-                best = depth + 1
-            continue
+        if k == 1:
+            ok = False
+            for m in elem_masks[be]:
+                if unc & ~m == 0:
+                    ok = True
+                    break
+            if not ok:
+                failed[unc] = k if f is None or k > f else f
+            return ok
         gains = []
         seen_state = set()
         for m in elem_masks[be]:
@@ -173,12 +202,35 @@ def solve_one(U, masks_in):
         gains.sort()
         maximal = []
         for neg, g, nxt in gains:
-            if any(g & ~mg == 0 for _, mg, _ in maximal):
-                continue
-            maximal.append((neg, g, nxt))
-        nd = depth + 1
-        for neg, g, nxt in reversed(maximal):
-            stack.append((nxt, nd))
+            dominated = False
+            for _, mg, _ in maximal:
+                if g & ~mg == 0:
+                    dominated = True
+                    break
+            if not dominated:
+                maximal.append((neg, g, nxt))
+        for neg, g, nxt in maximal:
+            cw = list(w)
+            cs = list(sums)
+            ct = total
+            x = g
+            while x:
+                b = x & -x
+                e = b.bit_length() - 1
+                x ^= b
+                we = cw[e]
+                if we:
+                    ct -= we
+                    for i in elem[e]:
+                        cs[i] -= we
+            if dfs(nxt, k - 1, cw, cs, ct):
+                return True
+        failed[unc] = k if f is None or k > f else f
+        return False
+
+    for k in range(lb, best):
+        if dfs(uncovered, k, list(w0), list(sums0), tot0):
+            return taken + k
     return taken + best
 
 
